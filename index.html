@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sea of Freedom — Этап 1: Полигон</title>
+  <style>
+    html, body { margin: 0; padding: 0; overflow: hidden; background: #06121e; height: 100%; font-family: 'Segoe UI', Roboto, Arial, sans-serif; }
+    #app { position: fixed; inset: 0; }
+    canvas { display: block; }
+
+    #loading {
+      position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; background: radial-gradient(ellipse at center, #0c2236 0%, #050d16 100%);
+      color: #d8c9a3; transition: opacity .6s; text-align: center;
+    }
+    #loading h1 { font-size: 34px; letter-spacing: 4px; margin: 0 0 8px; font-weight: 600; }
+    #loading p { color: #7e97ab; margin: 4px; }
+    #loading .bar { width: 260px; height: 4px; background: #14293c; border-radius: 2px; margin-top: 18px; overflow: hidden; }
+    #loading .bar i { display: block; height: 100%; width: 40%; background: #d8c9a3; border-radius: 2px; animation: sail 1.2s infinite ease-in-out; }
+    @keyframes sail { 0% { margin-left: -40%; } 100% { margin-left: 100%; } }
+
+    .hud { position: fixed; z-index: 10; color: #e8dcc0; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
+    #hud-status { top: 12px; left: 12px; width: 240px; background: rgba(6,16,26,.55); border: 1px solid rgba(216,201,163,.25); border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(3px); }
+    #hud-status h3 { margin: 0 0 6px; font-size: 13px; letter-spacing: 2px; color: #d8c9a3; text-transform: uppercase; }
+    .meter { margin: 6px 0; }
+    .meter label { display: flex; justify-content: space-between; font-size: 11px; color: #b9c8d4; margin-bottom: 2px; }
+    .meter .track { height: 7px; background: rgba(255,255,255,.12); border-radius: 4px; overflow: hidden; }
+    .meter .fill { height: 100%; border-radius: 4px; transition: width .25s; }
+    #m-sails .fill { background: linear-gradient(90deg,#c9b98a,#efe3bd); }
+    #m-guns .fill { background: linear-gradient(90deg,#c96f3a,#f0a35e); }
+    #m-water .fill { background: linear-gradient(90deg,#2e7fae,#63c3e8); }
+    #m-hull .fill { background: linear-gradient(90deg,#7a9a5a,#b5d388); }
+    #hud-nav { font-size: 11px; color: #9fb4c4; margin-top: 8px; line-height: 1.6; }
+    #hud-nav b { color: #e8dcc0; }
+
+    #hud-enemy { top: 12px; right: 12px; width: 210px; background: rgba(26,8,8,.5); border: 1px solid rgba(220,120,90,.3); border-radius: 8px; padding: 10px 12px; }
+    #hud-enemy h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: 2px; color: #e8a68a; text-transform: uppercase; }
+    #hud-enemy .row { font-size: 11px; color: #cdb9ae; display: flex; justify-content: space-between; margin: 3px 0; }
+
+    #hud-hints { bottom: 12px; left: 50%; transform: translateX(-50%); background: rgba(6,16,26,.55); border: 1px solid rgba(216,201,163,.2); border-radius: 8px; padding: 7px 14px; font-size: 11.5px; color: #b9c8d4; white-space: nowrap; }
+    #hud-hints b { color: #efe3bd; }
+
+    #hud-mode { top: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 3px; color: #d8c9a3; background: rgba(6,16,26,.5); padding: 5px 16px; border-radius: 20px; border: 1px solid rgba(216,201,163,.25); text-transform: uppercase; }
+
+    #crosshair { top: 50%; left: 50%; transform: translate(-50%,-50%); width: 14px; height: 14px; display: none; }
+    #crosshair::before, #crosshair::after { content: ''; position: absolute; background: rgba(239,227,189,.85); }
+    #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+    #crosshair::after { left: 0; top: 6px; width: 14px; height: 2px; }
+
+    #toasts { position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%); z-index: 12; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+    .toast { background: rgba(20,10,4,.75); border: 1px solid rgba(240,163,94,.5); color: #f4d9b8; font-size: 12.5px; padding: 6px 16px; border-radius: 6px; animation: toastIn .25s ease-out; text-shadow: 0 1px 2px #000; }
+    .toast.warn { border-color: rgba(220,80,60,.7); color: #ffb9a3; }
+    @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+    #fps { position: fixed; bottom: 12px; right: 12px; z-index: 10; font-size: 11px; color: #6f8496; pointer-events: none; }
+    .lil-gui { --background-color: rgba(8,18,28,.92); --title-background-color: rgba(16,32,46,.95); --widget-color: #1d3a52; --hover-color: #27496a; --focus-color: #2f5a82; --number-color: #7fd0a8; --string-color: #e8c987; z-index: 20 !important; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <div id="loading">
+    <h1>SEA OF FREEDOM</h1>
+    <p>Этап 1 — океан Герстнера · секционная разрушаемость · полигон</p>
+    <p id="loading-step">Инициализация физики Rapier3D (WASM)…</p>
+    <div class="bar"><i></i></div>
+  </div>
+
+  <div class="hud" id="hud-mode">Орбитальная камера</div>
+
+  <div class="hud" id="hud-status">
+    <h3 id="ship-name">Фрегат «Свобода»</h3>
+    <div class="meter" id="m-sails"><label><span>Паруса</span><span class="val">100%</span></label><div class="track"><div class="fill" style="width:100%"></div></div></div>
+    <div class="meter" id="m-guns"><label><span>Готовность орудий</span><span class="val">100%</span></label><div class="track"><div class="fill" style="width:100%"></div></div></div>
+    <div class="meter" id="m-hull"><label><span>Целостность корпуса</span><span class="val">100%</span></label><div class="track"><div class="fill" style="width:100%"></div></div></div>
+    <div class="meter" id="m-water"><label><span>Вода в трюме</span><span class="val">0 т</span></label><div class="track"><div class="fill" style="width:0%"></div></div></div>
+    <div id="hud-nav">
+      Скорость: <b id="nav-speed">0.0 уз</b> · Курс: <b id="nav-heading">0°</b><br/>
+      Ветер: <b id="nav-wind">8 м/с</b> · Борт залпа: <b id="nav-side">правый</b><br/>
+      Крен: <b id="nav-heel">0°</b> · Дифферент: <b id="nav-trim">0°</b>
+    </div>
+  </div>
+
+  <div class="hud" id="hud-enemy">
+    <h3>Противник</h3>
+    <div class="row"><span>Корпус</span><span id="e-hull">100%</span></div>
+    <div class="row"><span>Паруса</span><span id="e-sails">100%</span></div>
+    <div class="row"><span>Орудия</span><span id="e-guns">12/12</span></div>
+    <div class="row"><span>Вода в трюме</span><span id="e-water">0 т</span></div>
+    <div class="row"><span>Дистанция</span><span id="e-dist">—</span></div>
+    <div class="row"><span>Статус</span><span id="e-state">ведёт бой</span></div>
+  </div>
+
+  <div class="hud" id="hud-hints"></div>
+  <div class="hud" id="crosshair"></div>
+  <div id="toasts"></div>
+  <div id="fps"></div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

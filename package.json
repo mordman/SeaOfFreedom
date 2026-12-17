@@ -1,0 +1,21 @@
+{
+  "name": "sea-of-freedom",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sea of Freedom — браузерный 3D-симулятор боевого парусного корабля XVII века. Этап 1: ядро, океан Герстнера, секционная разрушаемость, баллистика, затопление, полигон.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.14.0",
+    "lil-gui": "^0.19.2",
+    "three": "^0.161.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.8"
+  }
+}
