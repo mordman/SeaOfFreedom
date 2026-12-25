@@ -30,6 +30,23 @@ export function createOrbitControls(world, onClick) {
   let radius = targetRadius;
   let theta = 0.84;
   let phi = 1.16;
+
+  // Прямые ссылки на ракурс: index.html#cam=<theta>,<phi>[,<radius>]
+  // (радиус — в долях от стандартной дистанции, 0.35..2.5).
+  const camHash = typeof window !== "undefined" ? window.location.hash.match(/#cam=([\d.]+),([\d.]+)(?:,([\d.]+))?/) : null;
+  if (camHash) {
+    theta = THREE.MathUtils.clamp(parseFloat(camHash[1]), -Math.PI * 4, Math.PI * 4);
+    phi = THREE.MathUtils.clamp(parseFloat(camHash[2]), 0.18, Math.PI * 0.49);
+    if (camHash[3]) {
+      targetRadius = THREE.MathUtils.clamp(
+        maxDim * parseFloat(camHash[3]),
+        minRadius,
+        maxRadius
+      );
+      radius = targetRadius;
+    }
+  }
+
   const lookTarget = new THREE.Vector3(0, center.y * 0.42, 0);
 
   const pointers = new Map();

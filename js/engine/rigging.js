@@ -57,6 +57,9 @@ export function buildRigging(world) {
     const topGroup = new THREE.Group();
     topGroup.position.y = breakY;
     mGroup.add(topGroup);
+    // Исходное локальное положение — для восстановления после отрыва.
+    const topOrigPos = topGroup.position.clone();
+    const topOrigQuat = topGroup.quaternion.clone();
 
     const topMast = new THREE.Mesh(
       new THREE.CylinderGeometry(0.15, 0.27, topH, 10),
@@ -153,6 +156,7 @@ export function buildRigging(world) {
         hp: 100,
         maxHp: 100,
         torn: false,
+        detached: false,
         tearCenters: [],
         baseIndices
       };
@@ -166,6 +170,8 @@ export function buildRigging(world) {
       group: mGroup,
       lowerGroup,
       topGroup,
+      topOrigPos,
+      topOrigQuat,
       breakY,
       hp: 100,
       maxHp: 100,

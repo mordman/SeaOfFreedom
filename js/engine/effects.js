@@ -58,14 +58,14 @@ export function spawnSplinters(world, worldPos, count, baseColor, explosive) {
       ),
       life: 0,
       // Дерево живёт долго и плавает; огонь гаснет быстро.
-      maxLife: isFlame ? 0.5 + Math.random() * 0.3 : 55 + Math.random() * 35,
+      maxLife: isFlame ? 0.5 + Math.random() * 0.3 : 240 + Math.random() * 180,
       isFlame,
       floating: false,
       floatPhase: Math.random() * Math.PI * 2
     });
   }
-  // Держим сцену чистой: не более ~260 деревянных обломков (старые убираем).
-  let excess = debrisList.reduce((n, d) => n + (d.isFlame ? 0 : 1), 0) - 260;
+  // Держим сцену чистой: не более ~420 деревянных обломков (старые убираем).
+  let excess = debrisList.reduce((n, d) => n + (d.isFlame ? 0 : 1), 0) - 420;
   for (let i = 0; i < debrisList.length && excess > 0; i++) {
     if (!debrisList[i].isFlame) {
       world.scene.remove(debrisList[i].mesh);
@@ -115,6 +115,15 @@ export function updateEffects(world, dt, gravity, simTime = 0) {
       world.scene.remove(d.mesh);
       debrisList.splice(i, 1);
       continue;
+    }
+    // Плавное растворение дерева в конце срока (не резкое исчезновение).
+    if (!d.isFlame && d.maxLife - d.life < 8) {
+      const fade = Math.max(0, (d.maxLife - d.life) / 8);
+      if (!d.mesh.material.transparent) {
+        d.mesh.material.transparent = true;
+        d.mesh.material.needsUpdate = true;
+      }
+      d.mesh.material.opacity = fade;
     }
     if (d.isFlame) {
       d.vel.y += 4.5 * dt;

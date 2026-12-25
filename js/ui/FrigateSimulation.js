@@ -43,6 +43,10 @@ export function FrigateSimulation() {
       onTelemetry: setTelemetry
     });
     engineRef.current = engine;
+    // QA-хук: при ?debug движок доступен из консоли как window.__frigate.
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("debug")) {
+      window.__frigate = engine;
+    }
     return () => {
       engine.dispose();
       engineRef.current = null;
@@ -66,7 +70,7 @@ export function FrigateSimulation() {
   // Уважение системной настройки «уменьшить движение».
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce");
     const onChange = (e) => setIsPlaying(!e.matches);
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);

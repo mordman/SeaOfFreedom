@@ -19,7 +19,7 @@ import { buildHull } from "./hull.js";
 import { buildCannons } from "./cannons.js";
 import { buildRigging } from "./rigging.js";
 import { createDamageRegistry } from "./damage.js";
-import { updateEffects } from "./effects.js";
+import { updateEffects, updateFloaters, spawnSplinters } from "./effects.js";
 import { fireCannonballAt, fireBroadsideSalvo, updateProjectiles } from "./projectiles.js";
 import { createOrbitControls } from "./cameraControls.js";
 import { KEEL_Y } from "./hullGeometry.js";
@@ -59,6 +59,8 @@ export class FrigateEngine {
       projectiles: [],
       debrisList: [],
       waterBursts: [],
+      floaters: [],
+      sternHoles: [],
       raycaster: new THREE.Raycaster(),
       ndc: new THREE.Vector2(),
       ammo: () => this.ammoType
@@ -153,7 +155,8 @@ export class FrigateEngine {
       this.updateMasts(dt);
       this.updateSails();
       updateProjectiles(this.world, dt);
-      updateEffects(this.world, dt, GRAVITY);
+      updateEffects(this.world, dt, GRAVITY, s.simTime);
+      updateFloaters(this.world, dt, GRAVITY, s.simTime);
       this.updateFlooding(dt);
       this.applyBuoyancy();
       this.syncTelemetry(now);
@@ -190,7 +193,13 @@ export class FrigateEngine {
     }
   }
 
-  /** Падение мачт (в т. ч. после потери ≥5 вант) и их анимация. */
+  /**
+   * Падение мачт (в т. ч. после потери ≥5 вант).
+   *
+   * Мачта ломается в двух местах: нижний сегмент складывается у палубы,
+   * а стеньга обрывается на марсе (точка излома), отделяется от корабля
+   * и падает в воду, где продолжает плавать как отдельный объект.
+   */
   updateMasts(dt) {
     const { destructibleItems, masts } = this.world;
     for (const m of masts) {
@@ -202,16 +211,64 @@ export class FrigateEngine {
         m.fallDir = Math.random() < 0.5 ? 1 : -1;
         m.fallRoll = (Math.random() - 0.5) * 0.5;
       }
-      if (m.broken && m.fallProgress < 1) {
-        m.fallProgress = Math.min(1, m.fallProgress + dt * 0.85);
-        const ease = m.fallProgress * m.fallProgress;
-        m.group.rotation.z = m.fallDir * ease * 1.38;
-        m.group.rotation.x = m.fallRoll * ease * 0.8;
+      if (m.broken) {
+        if (m.fallProgress < 1) {
+          m.fallProgress = Math.min(1, m.fallProgress + dt * 0.85);
+          const ease = m.fallProgress * m.fallProgress;
+          m.group.rotation.z = m.fallDir * ease * 1.38;
+          m.group.rotation.x = m.fallRoll * ease * 0.8;
+        }
+        // Стеньга обрывается на марсе по мере падения нижнего сегмента.
+        if (!m.detached && m.fallProgress > 0.32) {
+          this.detachMastTop(m);
+        }
       }
     }
   }
 
-  /** Анимация парусов: «пузо» от ветра, флаттер и рваные лоскуты. */
+  /**
+   * Отрыв стеньги: верхний сегмент (стеньга, реи, паруса, флаг)
+   * переводится из дерева корабля в сцену со своей физикой —
+   * мачта больше не привязана к корпусу жёстко.
+   */
+  detachMastTop(m) {
+    const { scene, floaters } = this.world;
+    m.detached = true;
+    const top = m.topGroup;
+    // Мировая точка излома — для щепок и всплеска.
+    const breakWorld = new THREE.Vector3(0, m.breakY, 0);
+    top.localToWorld(breakWorld);
+    // Сохраняем мировое преобразование при переподчинении сцене.
+    scene.attach(top);
+    // Паруса и реи оторванного сегмента обвисают и трепещут как флаги.
+    for (const s of m.sails) {
+      if (s.mesh.parent === top) s.detached = true;
+    }
+    const dir = m.fallDir || (Math.random() < 0.5 ? 1 : -1);
+    floaters.push({
+      obj: top,
+      vel: new THREE.Vector3(
+        dir * (2.2 + Math.random() * 2.4),
+        1.1 + Math.random() * 1.3,
+        (Math.random() - 0.5) * 1.6
+      ),
+      angVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 1.4,
+        (Math.random() - 0.5) * 2.0,
+        dir * (1.2 + Math.random() * 0.9)
+      ),
+      phase: Math.random() * Math.PI * 2,
+      floating: false,
+      splashed: false
+    });
+    spawnSplinters(this.world, breakWorld, 10, new THREE.Color(10118452), false);
+  }
+
+  /**
+   * Анимация парусов: «пузо» от ветра, флаттер и рваные лоскуты.
+   * На сломанной мачте парус обвисает: пузо спадает, полотно
+   * провисает тяжёлыми складками и слабо трепещет.
+   */
   updateSails() {
     const simTime = this.state.simTime;
     for (const m of this.world.masts) {
@@ -220,7 +277,12 @@ export class FrigateEngine {
         const posAttr = s.mesh.geometry.attributes.position;
         const orig = s.origPositions;
         const tearPenalty = Math.max(0.28, 1 - s.tearCenters.length * 0.22);
-        const windFactor = (m.broken ? Math.max(0.15, 1 - m.fallProgress) : 1) * tearPenalty;
+        const limp = s.detached
+          ? 0.06
+          : m.broken
+            ? Math.max(0.1, 0.55 - m.fallProgress * 0.5)
+            : 1;
+        const windFactor = limp * tearPenalty;
         for (let i = 0; i < posAttr.count; i++) {
           const ox = orig[i * 3];
           const oy = orig[i * 3 + 1];
@@ -239,10 +301,12 @@ export class FrigateEngine {
           const belly = (1 - nx * nx * 0.65) * (1 - ny * ny * 0.72) * 2.35 * windFactor;
           const flutter =
             Math.sin(simTime * 4.2 + ox * 0.55 + oy * 0.42 + s.phase) *
-            0.34 *
-            windFactor *
+            (s.detached ? 0.22 : 0.34) *
+            (s.detached ? 1.9 : windFactor) *
             (1 - Math.abs(ny) * 0.45);
-          posAttr.setZ(i, orig[i * 3 + 2] + belly + flutter + tearWhip);
+          // Провисание: чем ниже точка полотна, тем сильнее она отвисает к воде.
+          const sag = s.detached || m.broken ? (1 - ny) * 0.55 * (s.detached ? 1 : 0.7) : 0;
+          posAttr.setZ(i, orig[i * 3 + 2] + belly + flutter + tearWhip - sag * (1 - Math.abs(nx) * 0.4));
         }
         posAttr.needsUpdate = true;
         s.mesh.geometry.computeVertexNormals();
@@ -320,10 +384,12 @@ export class FrigateEngine {
     }
 
     // Дифферент и крен от неравномерного затопления.
+    // Знак крена: положительный listRoll поднимает правый борт
+    // (крен на левый), поэтому затопленный борт даёт отрицательный крен.
     const targetSink = s.floodLevel * 12.2;
     s.sinkDepth += (targetSink - s.sinkDepth) * Math.min(1, dt * 1.8);
     const targetList = THREE.MathUtils.clamp(
-      ((s.floodStar - s.floodPort) / FLOOD_CAPACITY) * 1.5,
+      ((s.floodPort - s.floodStar) / FLOOD_CAPACITY) * 1.5,
       -0.48,
       0.48
     );
@@ -414,10 +480,18 @@ export class FrigateEngine {
       m.hp = m.maxHp;
       m.broken = false;
       m.fallProgress = 0;
+      m.detached = false;
       m.group.rotation.set(0, 0, 0);
+      // Стеньга возвращается на мачту в исходное положение.
+      if (m.topGroup.parent !== m.group) {
+        m.group.add(m.topGroup);
+      }
+      m.topGroup.position.copy(m.topOrigPos);
+      m.topGroup.quaternion.copy(m.topOrigQuat);
       for (const sl of m.sails) {
         sl.hp = sl.maxHp;
         sl.torn = false;
+        sl.detached = false;
         sl.tearCenters = [];
         sl.mesh.visible = true;
         sl.mesh.geometry.setIndex(sl.baseIndices);
@@ -431,6 +505,11 @@ export class FrigateEngine {
     this.world.debrisList.length = 0;
     for (const w of this.world.waterBursts) this.world.scene.remove(w.mesh);
     this.world.waterBursts.length = 0;
+    // Плавающие обломки мачт убираются вместе с остальными эффектами:
+    // сами стеньги возвращаются на мачты в цикле выше.
+    for (const f of this.world.floaters) this.world.scene.remove(f.obj);
+    this.world.floaters.length = 0;
+    this.world.sternHoles.length = 0;
 
     floodWaterMesh.visible = false;
     floodWaterMesh.scale.set(1, 1, 0.01);
