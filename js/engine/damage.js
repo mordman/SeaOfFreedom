@@ -9,6 +9,7 @@
 
 import * as THREE from "three";
 import { spawnSplinters } from "./effects.js";
+import { DEFAULT_SETTINGS } from "./settings.js";
 
 /**
  * Создаёт реестр разрушаемых узлов. registerDestructible вызывается
@@ -49,14 +50,17 @@ const tmpItemWorld = new THREE.Vector3();
 const tmpSailWorld = new THREE.Vector3();
 const tmpVec = new THREE.Vector3();
 
-/** Разрыв паруса: дыра в геометрии + урон полотну. */
-function applySailTear(sail, worldHitPoint, ammoType) {
+/** Разрыв паруса: дыра в геометрии + урон полотну. dmgScale — множитель
+ *  от настроек (мощность залпа / прочность парусины). */
+function applySailTear(sail, worldHitPoint, ammoType, dmgScale = 1) {
   const localPt = sail.mesh.worldToLocal(worldHitPoint.clone());
   const u = localPt.x / (sail.width * 0.5 || 1);
   const v = localPt.y / (sail.height * 0.5 || 1);
-  const tearRadius = ammoType === "chain" ? 0.52 : ammoType === "explosive" ? 0.44 : 0.26;
+  const tearRadius = ammoType === "chain" ? 0.42 : ammoType === "explosive" ? 0.44 : 0.26;
   sail.tearCenters.push({ u, v, r: tearRadius });
-  const dmg = ammoType === "chain" ? 65 : ammoType === "explosive" ? 55 : 32;
+  // Книппель слаб против самого полотна: он вырывает обрывки и такелаж,
+  // а не рвёт парус в лоскуты (это дело ядер и бомб).
+  const dmg = (ammoType === "chain" ? 36 : ammoType === "explosive" ? 55 : 32) * dmgScale;
   sail.hp = Math.max(0, sail.hp - dmg);
 
   // Перестраиваем индексы, вырезая четырёхугольники внутри дыр.
@@ -99,12 +103,19 @@ export function applyDamageAtPoint(world, worldHitPoint, ammoType, directObj, in
   const { shipRoot, planks, plankMesh, zeroMatrix, destructibleItems, masts } = world;
   const localHit = shipRoot.worldToLocal(worldHitPoint.clone());
 
+  // Настройки прочности/мощности применяются к каждому новому попаданию.
+  const cfg = world.settings?.() ?? DEFAULT_SETTINGS;
+  const fp = cfg.firepower ?? 1;
+  const hullScale = fp / (cfg.hullStrength ?? 1);
+  const mastScale = fp / (cfg.mastStrength ?? 1);
+  const sailScale = fp / (cfg.sailStrength ?? 1);
+
   const hullRadius = ammoType === "explosive" ? 2.65 : ammoType === "round" ? 1.38 : 0.92;
-  const hullDmg = ammoType === "explosive" ? 145 : ammoType === "round" ? 125 : 48;
+  const hullDmg = (ammoType === "explosive" ? 145 : ammoType === "round" ? 125 : 48) * hullScale;
   const mastRadius = ammoType === "chain" ? 5.2 : ammoType === "explosive" ? 4.2 : 2.1;
-  const mastDmg = ammoType === "chain" ? 120 : ammoType === "explosive" ? 85 : 55;
+  const mastDmg = (ammoType === "chain" ? 120 : ammoType === "explosive" ? 85 : 55) * mastScale;
   const propRadius = ammoType === "explosive" ? 3.4 : ammoType === "chain" ? 2.6 : 1.95;
-  const propDmg = ammoType === "explosive" ? 140 : ammoType === "chain" ? 105 : 85;
+  const propDmg = (ammoType === "explosive" ? 140 : ammoType === "chain" ? 105 : 85) * fp;
 
   let matrixDirty = false;
   let colorDirty = false;
@@ -119,7 +130,9 @@ export function applyDamageAtPoint(world, worldHitPoint, ammoType, directObj, in
         plankMesh.setMatrixAt(p.instanceId, zeroMatrix);
         matrixDirty = true;
         const wp = p.origPos.clone().applyMatrix4(shipRoot.matrixWorld);
-        spawnSplinters(world, wp, ammoType === "explosive" ? 8 : 5, p.origColor, ammoType === "explosive");
+        // Книппель вырывает доски с обильной щепой: цепь рвёт крепления.
+        const cnt = ammoType === "explosive" ? 8 : ammoType === "chain" ? 8 : 5;
+        spawnSplinters(world, wp, cnt, p.origColor, ammoType === "explosive");
       } else {
         tmpColor.copy(p.origColor).lerp(scorchColor, 0.55);
         plankMesh.setColorAt(p.instanceId, tmpColor);
@@ -129,9 +142,14 @@ export function applyDamageAtPoint(world, worldHitPoint, ammoType, directObj, in
   }
 
   // Осколочное повреждение досок вокруг точки.
+  // Прямо пробитая доска здесь не учитывается: она уже получила полный урон.
+  const directPlank =
+    directObj === plankMesh && instanceId !== undefined && instanceId >= 0 && instanceId < planks.length
+      ? planks[instanceId]
+      : null;
   for (let i = 0; i < planks.length; i++) {
     const p = planks[i];
-    if (p.broken) continue;
+    if (p.broken || p === directPlank) continue;
     const d = p.origPos.distanceTo(localHit);
     if (d < hullRadius) {
       const falloff = 1 - d / hullRadius;
@@ -168,6 +186,11 @@ export function applyDamageAtPoint(world, worldHitPoint, ammoType, directObj, in
       if (item.hp <= 0) {
         item.broken = true;
         item.object.visible = false;
+        // Разрушенная доска транца ниже ватерлинии — пробоина в корму:
+        // вода начинает поступать в трюм через разрушенный ряд.
+        if (item.kind === "stern" && item.isSternHole && world.sternHoles) {
+          world.sternHoles.push({ y: item.holeY ?? 2, area: item.holeArea ?? 1.35 });
+        }
         spawnSplinters(
           world,
           tmpItemWorld,
@@ -185,20 +208,27 @@ export function applyDamageAtPoint(world, worldHitPoint, ammoType, directObj, in
     }
   }
 
-  // Паруса: прямой и дистанционный разрыв.
+  // Паруса: прямой и дистанционный разрыв. Книппель рвёт полотно слабее,
+  // зато отрывает целые лоскуты парусины — вокруг дыры летят обрывки.
   if (directObj?.userData?.type === "sail") {
     const sEntry = directObj.userData.sail;
     if (!sEntry.torn) {
-      applySailTear(sEntry, worldHitPoint, ammoType);
+      applySailTear(sEntry, worldHitPoint, ammoType, sailScale);
       spawnSplinters(world, worldHitPoint, 4, new THREE.Color(16708551), false);
+      if (ammoType === "chain") {
+        // Клочья парусины в точке разрыва.
+        spawnSplinters(world, worldHitPoint, 9, new THREE.Color(15983364), false);
+      }
     }
   }
   for (const m of masts) {
     for (const s of m.sails) {
       if (s.torn) continue;
+      // Уже разорванный прямым попаданием парус не рвём повторно.
+      if (directObj?.userData?.sail === s) continue;
       s.mesh.getWorldPosition(tmpSailWorld);
       if (tmpSailWorld.distanceTo(worldHitPoint) < mastRadius * 1.15) {
-        applySailTear(s, worldHitPoint, ammoType);
+        applySailTear(s, worldHitPoint, ammoType, sailScale);
       }
     }
   }
