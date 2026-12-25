@@ -1,15 +1,23 @@
 /**
  * hull.js — строительство корпуса фрегата.
  *
- * Киль → штевни → шпангоуты → палубы → переборки → транец кормы →
- * решётчатые люки → штурвал → шпиль → шлюпка → якоря → обшивка (пояса досок).
+ * Киль → штевни → шпангоуты → палубы → переборки → решётчатые люки →
+ * штурвал → шпиль → якоря → обшивка (пояса досок) → внутренняя обшивка →
+ * планширь. Кормовой блок (транец, фонари, шлюпка на кронштейнах)
+ * построен в stern.js.
  *
  * Обшивка собирается в один InstancedMesh: каждая доска — инстанс,
- * что позволяет дёшево «отстреливать» пояса при попаданиях.
+ * что позволяет дёшево «отстреливать» пояса при попаданиях. Внутренняя
+ * обшивка — второй слой в том же InstancedMesh: сквозь пробоину видно
+ * тёмную стенку трюма, а не небо насквозь, а «рентген» просветляет
+ * оба слоя разом.
  */
 
 import * as THREE from "three";
 import { createFloodWaterMaterial } from "./materials.js";
+import { createSmoothTimber } from "./timbers.js";
+import { strakeBaseColor, shadeStrake, DECK_LIGHT, DECK_DARK } from "./plankColors.js";
+import { buildSternArea } from "./stern.js";
 import {
   KEEL_Y,
   getHalfBeam,
@@ -18,26 +26,8 @@ import {
   getWeatherDeckYAtZ
 } from "./hullGeometry.js";
 
-/**
- * Плавный брус с скруглёнными рёбрами (капсула, растянутая по нужной оси).
- * Используется для лафетов, релингов, мебельных деталей палубы.
- */
-export function createSmoothTimber(lenX, lenY, lenZ, mat) {
-  const maxDimT = Math.max(lenX, lenY, lenZ);
-  const minDimT = Math.min(lenX, lenY, lenZ);
-  const r = Math.min(minDimT * 0.42, 0.08);
-  const geo = new THREE.CapsuleGeometry(r, Math.max(0.02, maxDimT - 2 * r), 4, 8);
-  if (lenX >= lenY && lenX >= lenZ) {
-    geo.rotateZ(Math.PI / 2);
-    geo.scale(1, lenY / (2 * r || 1), lenZ / (2 * r || 1));
-  } else if (lenZ >= lenX && lenZ >= lenY) {
-    geo.rotateX(Math.PI / 2);
-    geo.scale(lenX / (2 * r || 1), lenY / (2 * r || 1), 1);
-  } else {
-    geo.scale(lenX / (2 * r || 1), 1, lenZ / (2 * r || 1));
-  }
-  return new THREE.Mesh(geo, mat);
-}
+// Обратная совместимость: орудия (cannons.js) импортируют createSmoothTimber отсюда.
+export { createSmoothTimber };
 
 /**
  * Строит корпус и возвращает разрушаемые части:
@@ -552,197 +542,8 @@ export function buildHull(world) {
   );
   registerDestructible("fc_bulkhead", fcBulkhead, 145, 2365200, "prop");
 
-  // --- Кормовой транец (галереи, окна, фонари) -------------------------------
-  const buildCurvedSternTransom = () => {
-    const sGroup = new THREE.Group();
-    const zBottom = -18.8;
-    const yBottom = KEEL_Y + 2.8;
-    const yTop = getWeatherDeckYAtZ(-20.4) + 3.85;
-    const sternPoint = (u, vy) => {
-      const y = yBottom + vy * (yTop - yBottom);
-      const counterCurveZ =
-        vy < 0.35
-          ? zBottom - Math.sin((vy / 0.35) * (Math.PI / 2)) * 1.15
-          : -19.95 - ((vy - 0.35) / 0.65) * 0.72;
-      const yn = THREE.MathUtils.clamp((y - KEEL_Y) / (yTop - KEEL_Y), 0.1, 0.98);
-      const halfW = Math.max(0.45, getHalfBeam(counterCurveZ, yn) - 0.08);
-      const roundAft = (1 - u * u) * 0.55;
-      const archRise = (1 - u * u) * 0.32 * vy;
-      return new THREE.Vector3(u * halfW, y + archRise, counterCurveZ - roundAft);
-    };
-    const sternBezierRow = (vyMid) => {
-      const nCtrl = 8;
-      const pts = [];
-      for (let i = 0; i <= nCtrl; i++) {
-        pts.push(sternPoint(-1 + (2 * i) / nCtrl, vyMid));
-      }
-      const path = new THREE.CurvePath();
-      for (let i = 0; i < nCtrl; i++) {
-        const p0 = pts[Math.max(0, i - 1)];
-        const p1 = pts[i];
-        const p2 = pts[i + 1];
-        const p3 = pts[Math.min(nCtrl, i + 2)];
-        const c1 = p1.clone().addScaledVector(p2.clone().sub(p0), 1 / 6);
-        const c2 = p2.clone().addScaledVector(p3.clone().sub(p1), -1 / 6);
-        path.add(new THREE.CubicBezierCurve3(p1.clone(), c1, c2, p2.clone()));
-      }
-      return path;
-    };
-    const sternPlankGeo = new THREE.BoxGeometry(1, 1, 1);
-    const sternPlankMat = mats.darkTrimMat.clone();
-    const sternPalette = [9196327, 8210464, 9853740, 8670755];
-    const T_ROWS = 15;
-    const T_SEGS = 10;
-    const sternRowPaths = [];
-    for (let r = 0; r <= T_ROWS; r++) {
-      sternRowPaths.push(sternBezierRow(r / T_ROWS));
-    }
-    const sC00 = new THREE.Vector3(), sC01 = new THREE.Vector3();
-    const sC10 = new THREE.Vector3(), sC11 = new THREE.Vector3();
-    for (let r = 0; r < T_ROWS; r++) {
-      const rowGroup = new THREE.Group();
-      for (let s = 0; s < T_SEGS; s++) {
-        const t0 = s / T_SEGS;
-        const t1 = (s + 1) / T_SEGS;
-        sternRowPaths[r].getPointAt(t0, sC00);
-        sternRowPaths[r].getPointAt(t1, sC01);
-        sternRowPaths[r + 1].getPointAt(t0, sC10);
-        sternRowPaths[r + 1].getPointAt(t1, sC11);
-        const center = sC00.clone().add(sC01).add(sC10).add(sC11).multiplyScalar(0.25);
-        const tangentU = sC01.clone().sub(sC00).add(sC11.clone().sub(sC10)).normalize();
-        const tangentY = sC10.clone().sub(sC00).add(sC11.clone().sub(sC01)).normalize();
-        const normal = new THREE.Vector3().crossVectors(tangentY, tangentU).normalize();
-        if (normal.z > 0) normal.negate();
-        const basis = new THREE.Matrix4().makeBasis(tangentU, tangentY, normal);
-        const quat = new THREE.Quaternion().setFromRotationMatrix(basis);
-        const plankThickness = 0.18;
-        const plankHeight = (sC00.distanceTo(sC10) + sC01.distanceTo(sC11)) * 0.5;
-        const plankLen = (sC00.distanceTo(sC01) + sC10.distanceTo(sC11)) * 0.5 * 1.004;
-        center.addScaledVector(normal, plankThickness * 0.5);
-        const plankMesh = new THREE.Mesh(sternPlankGeo, sternPlankMat.clone());
-        plankMesh.quaternion.copy(quat);
-        plankMesh.scale.set(plankLen, plankHeight, plankThickness);
-        plankMesh.position.copy(center);
-        const shade = new THREE.Color(sternPalette[(r * 2 + s) % sternPalette.length]);
-        shade.offsetHSL(0, 0, (((s * 3 + r * 7) % 5) - 2) * 0.012);
-        plankMesh.material.color = shade;
-        rowGroup.add(plankMesh);
-      }
-      sGroup.add(rowGroup);
-      registerDestructible(`stern_row_${r}`, rowGroup, 55, 8210464, "stern");
-    }
-    for (const [ti, uTrim] of [-0.68, 0, 0.68].entries()) {
-      const nCtrl = 7;
-      const pts = [];
-      for (let i = 0; i <= nCtrl; i++) {
-        pts.push(sternPoint(uTrim, i / nCtrl));
-      }
-      const path = new THREE.CurvePath();
-      for (let i = 0; i < nCtrl; i++) {
-        const p0 = pts[Math.max(0, i - 1)];
-        const p1 = pts[i];
-        const p2 = pts[i + 1];
-        const p3 = pts[Math.min(nCtrl, i + 2)];
-        const c1 = p1.clone().addScaledVector(p2.clone().sub(p0), 1 / 6);
-        const c2 = p2.clone().addScaledVector(p3.clone().sub(p1), -1 / 6);
-        path.add(new THREE.CubicBezierCurve3(p1.clone(), c1, c2, p2.clone()));
-      }
-      const pathLen = path.getLength();
-      const T_VSEGS = 5;
-      for (let s = 0; s < T_VSEGS; s++) {
-        const tMid = (s + 0.5) / T_VSEGS;
-        const center = path.getPointAt(tMid);
-        const tangentV = path.getTangentAt(tMid).normalize();
-        const uHere = uTrim + 0.12;
-        const pIn = sternPoint(uHere, tMid);
-        const tangentU = pIn.clone().sub(center).normalize();
-        const normal = new THREE.Vector3().crossVectors(tangentU, tangentV).normalize();
-        if (normal.z > 0) normal.negate();
-        const basis = new THREE.Matrix4().makeBasis(tangentV, tangentU, normal);
-        const quat = new THREE.Quaternion().setFromRotationMatrix(basis);
-        const trimMesh = new THREE.Mesh(sternPlankGeo, mats.darkTrimMat);
-        trimMesh.quaternion.copy(quat);
-        trimMesh.scale.set((pathLen / T_VSEGS) * 1.02, 0.34, 0.22);
-        trimMesh.position.copy(center).addScaledVector(normal, 0.1);
-        sGroup.add(trimMesh);
-        registerDestructible(`stern_trim_${ti}_${s}`, trimMesh, 60, 3359061, "stern");
-      }
-    }
-
-    const sternYBase = getWeatherDeckYAtZ(-19.8);
-    for (let tier = 0; tier < 3; tier++) {
-      const tierY = sternYBase + 0.15 + tier * 1.85;
-      const tierZ = -20.05 - tier * 0.26;
-      const halfW = 2.65 - tier * 0.18;
-      const archPts = [];
-      for (let s = 0; s <= 16; s++) {
-        const u = (s / 16) * 2 - 1;
-        archPts.push(
-          new THREE.Vector3(u * halfW, tierY + (1 - u * u) * 0.48, tierZ - (1 - u * u) * 0.52)
-        );
-      }
-      const cornice = new THREE.Mesh(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(archPts), 20, 0.14, 8, false),
-        mats.trimMat
-      );
-      sGroup.add(cornice);
-      if (tier < 2) {
-        for (let w = -2; w <= 2; w++) {
-          const u = w / 2.6;
-          const wx = u * (halfW - 0.35);
-          const wy = tierY + 0.92 + (1 - u * u) * 0.42;
-          const wz = tierZ - 0.14 - (1 - u * u) * 0.52;
-          const winOval = new THREE.Mesh(
-            new THREE.TorusGeometry(0.28, 0.05, 8, 16),
-            mats.trimMat
-          );
-          winOval.scale.set(0.85, 1.25, 1);
-          winOval.position.set(wx, wy, wz);
-          winOval.rotation.y = u * 0.32;
-          sGroup.add(winOval);
-          const pane = new THREE.Mesh(
-            new THREE.CircleGeometry(0.26, 14),
-            new THREE.MeshStandardMaterial({
-              color: 16707722,
-              roughness: 0.35,
-              metalness: 0,
-              side: THREE.DoubleSide
-            })
-          );
-          pane.scale.set(0.85, 1.25, 1);
-          pane.position.set(wx, wy, wz);
-          pane.rotation.y = u * 0.32;
-          sGroup.add(pane);
-        }
-      }
-    }
-    for (const side of [-1, 1]) {
-      const qGalleryCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 3.85, sternYBase + 1.45, -14.8),
-        new THREE.Vector3(side * 3.35, sternYBase + 1.95, -17.6),
-        new THREE.Vector3(side * 2.55, sternYBase + 2.35, -20.15)
-      ]);
-      const qGallery = new THREE.Mesh(
-        new THREE.TubeGeometry(qGalleryCurve, 16, 0.42, 10, false),
-        mats.trimMat
-      );
-      sGroup.add(qGallery);
-    }
-    for (const lx of [-1.45, 0, 1.45]) {
-      const bracket = createSmoothTimber(0.12, 0.52, 0.12, mats.darkTrimMat);
-      bracket.position.set(lx, yTop + 0.16, -20.95);
-      sGroup.add(bracket);
-      const lantern = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.24, 0.16, 0.68, 10),
-        mats.trimMat
-      );
-      lantern.position.set(lx, yTop + 0.5, -20.95);
-      sGroup.add(lantern);
-    }
-    hullGroup.add(sGroup);
-    return sGroup;
-  };
-  buildCurvedSternTransom();
+  // --- Кормовой блок: транец, фонари, шлюпка на кронштейнах (stern.js) ------
+  buildSternArea(world);
 
   // --- Палубные решётчатые люки ----------------------------------------------
   for (const [idx, gz] of [-2.2, 4.8].entries()) {
@@ -798,12 +599,15 @@ export function buildHull(world) {
     spoke.position.set(0, 1.05, -0.42);
     helmGroup.add(spoke);
   }
-  const binnacle = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.38, 1.15, 12),
-    mats.darkTrimMat
+  const binnacleBox = createSmoothTimber(0.56, 0.4, 0.56, mats.darkTrimMat);
+  binnacleBox.position.set(0, 0.2, 1.15);
+  helmGroup.add(binnacleBox);
+  const compassHead = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.21, 0.24, 0.12, 10),
+    mats.trimMat
   );
-  binnacle.position.set(0, 0.58, 1.15);
-  helmGroup.add(binnacle);
+  compassHead.position.set(0, 0.46, 1.15);
+  helmGroup.add(compassHead);
   hullGroup.add(helmGroup);
   registerDestructible("helm_station", helmGroup, 70, 14251782, "prop");
 
@@ -825,39 +629,8 @@ export function buildHull(world) {
   hullGroup.add(capstanGroup);
   registerDestructible("capstan", capstanGroup, 90, 2365200, "prop");
 
-  // --- Шлюпка на шканцах ------------------------------------------------------
-  const boatZ = -5.4;
-  const boatX = Math.max(2.45, getHalfBeam(boatZ, 0.86) - 1.35);
-  const boatY = getWeatherDeckYAtZ(boatZ) + 0.73;
-  const longboatGroup = new THREE.Group();
-  longboatGroup.position.set(boatX, boatY, boatZ);
-  const boatHull = new THREE.Mesh(
-    new THREE.SphereGeometry(1, 16, 12, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52),
-    mats.mastWoodMat
-  );
-  boatHull.scale.set(1.05, 0.88, 3.0);
-  boatHull.position.y = 0.78;
-  longboatGroup.add(boatHull);
-  const boatGunwale = new THREE.Mesh(
-    new THREE.TorusGeometry(1, 0.075, 8, 24),
-    mats.darkTrimMat
-  );
-  boatGunwale.rotation.x = Math.PI / 2;
-  boatGunwale.scale.set(1.05, 3.0, 1);
-  boatGunwale.position.y = 0.78;
-  longboatGroup.add(boatGunwale);
-  for (const tz of [-1.6, -0.5, 0.6, 1.7]) {
-    const thwart = createSmoothTimber(1.85, 0.08, 0.24, mats.ribMat);
-    thwart.position.set(0, 0.68, tz);
-    longboatGroup.add(thwart);
-  }
-  for (const bz of [-1.7, 1.7]) {
-    const keelBlock = createSmoothTimber(1.45, 0.62, 0.34, mats.ribMat);
-    keelBlock.position.set(0, -0.42, bz);
-    longboatGroup.add(keelBlock);
-  }
-  hullGroup.add(longboatGroup);
-  registerDestructible("ship_longboat", longboatGroup, 95, 10118452, "prop");
+  // Шлюпка переехала на корму: стоит на шканцах у транца на кильблоках
+  // с швартовками (см. stern.js, buildSternBoat).
 
   // --- Палубные мелочи: бочки и бухты троса -----------------------------------
   const deckPropCoords = [
@@ -984,14 +757,19 @@ export function buildHull(world) {
   // --- Обшивка: пояса досок в InstancedMesh -----------------------------------
   const planks = [];
   const NUM_STRAKES = 22;
-  const NUM_BAYS = 58;
-  const plankPalette = [9196327, 8210464, 9853740, 7290394, 8670755];
+  // Пояса режутся по косинусу: гуще к носу и корме, где корпус круче, —
+  // обшивка идёт по кривой, без ломаных «прямых углов» между досками.
+  const NUM_BAYS = 64;
   const rawSpecs = [];
-  const evalHullSurface = (side, z, yn) => {
+  const HULL_Z_A = -20.75; // обшивка заводится ЗА транец: стык скрыт за ним
+  const HULL_Z_B = 20.6;
+  const bayT = (i) => (1 - Math.cos((Math.PI * i) / NUM_BAYS)) / 2;
+  const evalHullSurface = (side, z, yn, inset = 0) => {
     const bottomY = getKeelYAtZ(z);
     const topY = getTopBulwarkYAtZ(z);
     const y = bottomY + yn * (topY - bottomY);
-    const x = side * getHalfBeam(z, yn);
+    const x =
+      side * (inset > 0 ? Math.max(0.1, getHalfBeam(z, yn) - inset) : getHalfBeam(z, yn));
     return new THREE.Vector3(x, y, z);
   };
   const tangentZ = new THREE.Vector3();
@@ -999,14 +777,14 @@ export function buildHull(world) {
   const normalX = new THREE.Vector3();
   const basisMat = new THREE.Matrix4();
   const gunportCols = new Set([9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 49]);
-  const gunportZ = [...gunportCols].map((c) => -19.8 + (c + 0.5) * (40.4 / NUM_BAYS));
-  const HULL_Z_A = -19.8;
-  const HULL_Z_B = 20.6;
-  const strakeBezierPath = (side, yn) => {
+  const gunportZ = [...gunportCols].map(
+    (c) => HULL_Z_A + bayT(c + 0.5) * (HULL_Z_B - HULL_Z_A)
+  );
+  const strakeBezierPath = (side, yn, inset = 0) => {
     const nCtrl = 9;
     const pts = [];
     for (let i = 0; i <= nCtrl; i++) {
-      pts.push(evalHullSurface(side, HULL_Z_A + (i / nCtrl) * (HULL_Z_B - HULL_Z_A), yn));
+      pts.push(evalHullSurface(side, HULL_Z_A + (i / nCtrl) * (HULL_Z_B - HULL_Z_A), yn, inset));
     }
     const path = new THREE.CurvePath();
     for (let i = 0; i < nCtrl; i++) {
@@ -1029,8 +807,8 @@ export function buildHull(world) {
       const c00 = new THREE.Vector3(), c01 = new THREE.Vector3();
       const c10 = new THREE.Vector3(), c11 = new THREE.Vector3();
       for (let col = 0; col < NUM_BAYS; col++) {
-        const t0 = col / NUM_BAYS;
-        const t1 = (col + 1) / NUM_BAYS;
+        const t0 = bayT(col);
+        const t1 = bayT(col + 1);
         strakePaths[row].getPointAt(t0, c00);
         strakePaths[row].getPointAt(t1, c01);
         strakePaths[row + 1].getPointAt(t0, c10);
@@ -1058,22 +836,11 @@ export function buildHull(world) {
         const quat = new THREE.Quaternion().setFromRotationMatrix(basisMat);
         const plankThickness = 0.14;
         const plankHeight = (c00.distanceTo(c10) + c01.distanceTo(c11)) * 0.5;
-        const plankLen = (c00.distanceTo(c01) + c10.distanceTo(c11)) * 0.5 * 1.004;
+        const plankLen = (c00.distanceTo(c01) + c10.distanceTo(c11)) * 0.5 * 1.012;
         centerPos.addScaledVector(normalX, plankThickness * 0.5);
-        let baseHex;
-        if (row >= 19) {
-          baseHex = 1778448;
-        } else if (row === 18 || row === 13) {
-          baseHex = 2496528;
-        } else if (row >= 14 && row <= 17) {
-          baseHex = 12237453;
-        } else if (row <= 4) {
-          baseHex = 9897166;
-        } else {
-          baseHex = plankPalette[row % plankPalette.length];
-        }
-        const plankColor = new THREE.Color(baseHex);
-        plankColor.offsetHSL(0, 0, (((col * 7 + row * 5) % 5) - 2) * 0.01);
+        // Пояс красится по общей палитре (plankColors.js): подводная часть —
+        // антифолинг, вельсы — чёрные, пояс портов — светлый.
+        const plankColor = shadeStrake(strakeBaseColor(row), col, row);
         const isWaterline =
           centerPos.y - plankHeight * 0.5 < 0.85 && centerPos.y + plankHeight * 0.5 > -2.4;
         rawSpecs.push({
@@ -1087,6 +854,67 @@ export function buildHull(world) {
           row,
           col,
           area: plankHeight * plankLen * 0.7
+        });
+      }
+    }
+  }
+
+  // --- Внутренняя обшивка: тёмный дуб изнутри корпуса -------------------------
+  // Второй слой в общем InstancedMesh: сквозь пробоину видно стенку трюма,
+  // а не небо насквозь; «рентген» просветляет оба слоя, а осколочная волна
+  // урона пробивает и обшивку, и подкладку под ней. За пушечными портами
+  // подкладки нет — порт проходит насквозь в трюм.
+  const LINING_ROWS = 12;
+  const LINING_INSET = 0.34;
+  const liningBaseColor = new THREE.Color(0x5a4a33);
+  for (const side of [-1, 1]) {
+    const liningPaths = [];
+    for (let b = 0; b <= LINING_ROWS; b++) {
+      liningPaths.push(strakeBezierPath(side, 0.05 + (b / LINING_ROWS) * 0.88, LINING_INSET));
+    }
+    for (let row = 0; row < LINING_ROWS; row++) {
+      const c00 = new THREE.Vector3(), c01 = new THREE.Vector3();
+      const c10 = new THREE.Vector3(), c11 = new THREE.Vector3();
+      const ynMid = 0.05 + ((row + 0.5) / LINING_ROWS) * 0.88;
+      for (let col = 0; col < NUM_BAYS; col++) {
+        const t0 = bayT(col);
+        const t1 = bayT(col + 1);
+        liningPaths[row].getPointAt(t0, c00);
+        liningPaths[row].getPointAt(t1, c01);
+        liningPaths[row + 1].getPointAt(t0, c10);
+        liningPaths[row + 1].getPointAt(t1, c11);
+        const centerPos = c00.clone().add(c01).add(c10).add(c11).multiplyScalar(0.25);
+        const zMid = centerPos.z;
+        const bottomY = getKeelYAtZ(zMid);
+        const topY = getTopBulwarkYAtZ(zMid);
+        if (topY - bottomY < 0.75) continue;
+        const isGunportBand = ynMid > 0.64 && ynMid < 0.82;
+        if (isGunportBand && gunportZ.some((gz) => Math.abs(zMid - gz) < 0.46)) {
+          continue;
+        }
+        tangentZ.copy(c01).sub(c00).add(c11.clone().sub(c10)).normalize();
+        tangentY.copy(c10).sub(c00).add(c11.clone().sub(c01)).normalize();
+        if (side > 0) {
+          normalX.crossVectors(tangentY, tangentZ).normalize();
+        } else {
+          normalX.crossVectors(tangentZ, tangentY).normalize();
+        }
+        basisMat.makeBasis(normalX, tangentY, tangentZ);
+        const liningHeight = (c00.distanceTo(c10) + c01.distanceTo(c11)) * 0.5;
+        const liningLen = (c00.distanceTo(c01) + c10.distanceTo(c11)) * 0.5 * 1.012;
+        const lColor = liningBaseColor.clone();
+        lColor.offsetHSL(0, 0, (((col * 5 + row * 3) % 5) - 2) * 0.012);
+        rawSpecs.push({
+          pos: centerPos,
+          quat: new THREE.Quaternion().setFromRotationMatrix(basisMat),
+          scale: new THREE.Vector3(0.1, liningHeight, liningLen),
+          color: lColor,
+          isWaterline: false,
+          isDeck: true,
+          side,
+          row: 40 + row,
+          col,
+          area: liningHeight * liningLen * 0.7
         });
       }
     }
@@ -1113,7 +941,7 @@ export function buildHull(world) {
       const plankW = (halfW * 2) / DECK_ROWS;
       const plankL = (z1 - z0) * 1.01;
       const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, -u * 0.06));
-      const shade = (dc + dr) % 2 === 0 ? 12882526 : 11895374;
+      const shade = (dc + dr) % 2 === 0 ? DECK_LIGHT : DECK_DARK;
       rawSpecs.push({
         pos: new THREE.Vector3(x, deckY + camber, zMid),
         quat: q,
@@ -1150,7 +978,7 @@ export function buildHull(world) {
         const plankW = (halfW * 2) / qRows;
         const plankL = (z1 - z0) * 1.01;
         const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, 0, -u * 0.06));
-        const shade = (dc + dr) % 2 === 0 ? 12882526 : 11895374;
+        const shade = (dc + dr) % 2 === 0 ? DECK_LIGHT : DECK_DARK;
         rawSpecs.push({
           pos: new THREE.Vector3(x, deckY + camber, zMid),
           quat: q,
@@ -1204,6 +1032,28 @@ export function buildHull(world) {
     plankMesh.instanceColor.needsUpdate = true;
   }
   hullGroup.add(plankMesh);
+
+  // --- Планширь: сплошной поручень поверх фальшборта -------------------------
+  // Плавно смыкается с носовыми релингами и кормовой аркой транца.
+  for (const side of [-1, 1]) {
+    const railPts = [];
+    for (let i = 0; i <= 30; i++) {
+      const z = 20.35 - (i / 30) * (20.35 + 20.55);
+      railPts.push(
+        new THREE.Vector3(
+          side * getHalfBeam(z, 1) * 0.99,
+          getTopBulwarkYAtZ(z) - 0.06,
+          z
+        )
+      );
+    }
+    const capRail = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPts), 48, 0.12, 8, false),
+      mats.darkTrimMat
+    );
+    hullGroup.add(capRail);
+    registerDestructible(`caprail_${side}`, capRail, 70, 14251782, "rail");
+  }
 
   return { planks, plankMesh, plankMaterial: instancedPlankMat, zeroMatrix, decks, floodWaterMesh };
 }
