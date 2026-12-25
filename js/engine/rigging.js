@@ -1,10 +1,13 @@
 /**
  * rigging.js — мачты, паруса и стоячий такелаж.
  *
- * Три мачты (фок, грот, бизань), каждая — разрушаемый узел:
- * нижняя мачта + марс + стеньга с флагом, ванты (по 6 на борт),
- * реи и паруса. Парус — сетка, вершины которой анимируются
- * «ветром» и рвутся ядрами (дыры вырезаются из индексов).
+ * Три мачты (фок, грот, бизань), каждая собрана из двух сегментов:
+ *  - lowerGroup: нижняя мачта + марс (складывается у палубы при падении);
+ *  - topGroup:   стеньга, флаг, реи и паруса (обламывается на точке излома,
+ *                отрывается от корабля и плавает на воде отдельно).
+ * Ванты и штаги крепятся к корпусу, а не к мачте: падение мачты не тянет
+ * такелаж за собой — он обрывается. Парус — сетка, вершины которой
+ * анимируются «ветром» и рвутся ядрами (дыры вырезаются из индексов).
  */
 
 import * as THREE from "three";
@@ -27,12 +30,18 @@ export function buildRigging(world) {
 
     const lowerH = totalHeight * 0.54;
     const topH = totalHeight * 0.48;
+    const breakY = lowerH * 0.92; // точка излома между сегментами
+
+    // --- Нижний сегмент: нижняя мачта + марс ---------------------------------
+    const lowerGroup = new THREE.Group();
+    mGroup.add(lowerGroup);
+
     const lowerMast = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28, 0.44, lowerH, 12),
       mats.mastWoodMat
     );
     lowerMast.position.y = lowerH / 2;
-    mGroup.add(lowerMast);
+    lowerGroup.add(lowerMast);
     hitBoxes.push(lowerMast);
 
     const fightingTop = new THREE.Mesh(
@@ -41,15 +50,20 @@ export function buildRigging(world) {
     );
     fightingTop.scale.set(1.05, 1, 0.82);
     fightingTop.position.y = lowerH * 0.96;
-    mGroup.add(fightingTop);
+    lowerGroup.add(fightingTop);
     hitBoxes.push(fightingTop);
+
+    // --- Верхний сегмент: стеньга + флаг + часть реев и парусов --------------
+    const topGroup = new THREE.Group();
+    topGroup.position.y = breakY;
+    mGroup.add(topGroup);
 
     const topMast = new THREE.Mesh(
       new THREE.CylinderGeometry(0.15, 0.27, topH, 10),
       mats.mastWoodMat
     );
-    topMast.position.y = lowerH * 0.92 + topH / 2;
-    mGroup.add(topMast);
+    topMast.position.y = topH / 2;
+    topGroup.add(topMast);
     hitBoxes.push(topMast);
 
     const flagMat = new THREE.MeshStandardMaterial({
@@ -59,15 +73,16 @@ export function buildRigging(world) {
       side: THREE.DoubleSide
     });
     const flag = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.72, 8, 1), flagMat);
-    flag.position.set(1.4, lowerH * 0.92 + topH - 0.38, 0);
-    mGroup.add(flag);
+    flag.position.set(1.4, topH - 0.38, 0);
+    topGroup.add(flag);
 
-    // Ванты: 6 на борт, от фальшборта к топу мачты.
+    // Ванты: 6 на борт, от фальшборта к топу мачты. Крепятся к корпусу
+    // (hullGroup), поэтому падающая мачта не тащит их с собой.
     for (const side of [-1, 1]) {
       const beamW = getHalfBeam(zPos, 0.84) - 0.15;
       [-1.4, -0.84, -0.28, 0.28, 0.84, 1.4].forEach((dz, sIdx) => {
-        const start = new THREE.Vector3(side * beamW, 0.4, dz);
-        const end = new THREE.Vector3(side * 0.85, lowerH * 0.95, dz * 0.28);
+        const start = new THREE.Vector3(side * beamW, baseY + 0.4, zPos + dz);
+        const end = new THREE.Vector3(side * 0.85, baseY + lowerH * 0.95, zPos + dz * 0.28);
         const dist = start.distanceTo(end);
         const shroud = new THREE.Mesh(
           new THREE.CylinderGeometry(0.045, 0.045, dist, 6),
@@ -78,7 +93,7 @@ export function buildRigging(world) {
           new THREE.Vector3(0, 1, 0),
           end.clone().sub(start).normalize()
         );
-        mGroup.add(shroud);
+        hullGroup.add(shroud);
         registerDestructible(
           `${name}_shroud_${side}_${sIdx}`,
           shroud,
@@ -90,20 +105,24 @@ export function buildRigging(world) {
       });
     }
 
-    // Реи и паруса.
+    // Реи и паруса: нижний рей остаётся на нижнем сегменте,
+    // остальные уходят на верхний (с поправкой на его базу).
     const sails = [];
     for (let i = 0; i < yardWidths.length; i++) {
       const yw = yardWidths[i];
       const yh = yardHeights[i];
       const sh = sailHeights[i];
+      const onTop = yh > breakY;
+      const seg = onTop ? topGroup : lowerGroup;
+      const segOff = onTop ? breakY : 0;
 
       const yard = new THREE.Mesh(
         new THREE.CylinderGeometry(0.09, 0.16, yw, 12),
         mats.darkTrimMat
       );
       yard.rotation.z = Math.PI / 2;
-      yard.position.set(0, yh, 0.36);
-      mGroup.add(yard);
+      yard.position.set(0, yh - segOff, 0.36);
+      seg.add(yard);
       hitBoxes.push(yard);
       registerDestructible(`${name}_yard_${i}`, yard, 75, 2365200, "yard");
 
@@ -119,8 +138,8 @@ export function buildRigging(world) {
         side: THREE.DoubleSide
       });
       const sailMesh = new THREE.Mesh(sailGeo, sailMat);
-      sailMesh.position.set(0, yh - sh * 0.5 - 0.1, 0.42);
-      mGroup.add(sailMesh);
+      sailMesh.position.set(0, yh - segOff - sh * 0.5 - 0.1, 0.42);
+      seg.add(sailMesh);
       hitBoxes.push(sailMesh);
 
       const sailEntry = {
@@ -145,12 +164,17 @@ export function buildRigging(world) {
     const mastEntry = {
       name,
       group: mGroup,
+      lowerGroup,
+      topGroup,
+      breakY,
       hp: 100,
       maxHp: 100,
       broken: false,
       fallProgress: 0,
       fallDir: 1,
       fallRoll: 0.25,
+      detached: false,
+      piece: null,
       sails,
       hitBoxes
     };
@@ -189,7 +213,7 @@ export function buildRigging(world) {
     [8.6, 7.4]
   );
 
-  // Стоячий такелаж: штаги между мачтами.
+  // Стоячий такелаж: штаги между мачтами (крепятся к корпусу).
   const staySpecs = [
     [
       "forestay_lower",

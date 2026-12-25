@@ -1,8 +1,12 @@
 /**
- * effects.js — визуальные эффекты попаданий.
+ * effects.js — визуальные эффекты попаданий и плавающие объекты.
  *
- * Щепки (и огненные «искры» для бомб) и водяные всплески —
- * простые меши с физикой, живущие доли секунды.
+ * Щепки (и огненные «искры» для бомб) и водяные всплески — простые меши
+ * с физикой. Деревянные обломки больше не исчезают: они приводняются
+ * там, куда упали, и продолжают плавать на волнах (с плавным выцветанием
+ * только через несколько минут, чтобы не засорять сцену).
+ * updateFloaters обслуживает крупные куски (обломанные мачты):
+ * падение → всплеск → плавание с дрейфом.
  */
 
 import * as THREE from "three";
@@ -27,7 +31,7 @@ export function spawnSplinters(world, worldPos, count, baseColor, explosive) {
         : baseColor.clone().offsetHSL(0, 0, (Math.random() - 0.5) * 0.12),
       roughness: 0.9,
       metalness: 0,
-      transparent: true,
+      transparent: isFlame,
       opacity: 1
     });
     const mesh = new THREE.Mesh(geo, mat);
@@ -53,9 +57,22 @@ export function spawnSplinters(world, worldPos, count, baseColor, explosive) {
         (Math.random() - 0.5) * 14
       ),
       life: 0,
-      maxLife: isFlame ? 0.5 + Math.random() * 0.3 : 1.2 + Math.random() * 0.8,
-      isFlame
+      // Дерево живёт долго и плавает; огонь гаснет быстро.
+      maxLife: isFlame ? 0.5 + Math.random() * 0.3 : 55 + Math.random() * 35,
+      isFlame,
+      floating: false,
+      floatPhase: Math.random() * Math.PI * 2
     });
+  }
+  // Держим сцену чистой: не более ~260 деревянных обломков (старые убираем).
+  let excess = debrisList.reduce((n, d) => n + (d.isFlame ? 0 : 1), 0) - 260;
+  for (let i = 0; i < debrisList.length && excess > 0; i++) {
+    if (!debrisList[i].isFlame) {
+      world.scene.remove(debrisList[i].mesh);
+      debrisList.splice(i, 1);
+      excess--;
+      i--;
+    }
   }
 }
 
@@ -89,7 +106,7 @@ export function spawnWaterSplash(world, worldPos, count) {
 }
 
 /** Шаг физики обломков и всплесков. */
-export function updateEffects(world, dt, gravity) {
+export function updateEffects(world, dt, gravity, simTime = 0) {
   const { debrisList, waterBursts } = world;
   for (let i = debrisList.length - 1; i >= 0; i--) {
     const d = debrisList[i];
@@ -102,14 +119,34 @@ export function updateEffects(world, dt, gravity) {
     if (d.isFlame) {
       d.vel.y += 4.5 * dt;
       d.mesh.scale.multiplyScalar(1 + dt * 1.4);
+      d.mesh.position.addScaledVector(d.vel, dt);
+      d.mesh.material.opacity = Math.max(0, 1 - d.life / d.maxLife);
+    } else if (d.floating) {
+      // Плавает там, куда упал: лёгкий дрейф + покачивание на волне.
+      d.vel.x += (0.4 - d.vel.x) * Math.min(1, dt * 0.5);
+      d.vel.z += (0.08 - d.vel.z) * Math.min(1, dt * 0.5);
+      d.mesh.position.x += d.vel.x * dt;
+      d.mesh.position.z += d.vel.z * dt;
+      d.mesh.position.y =
+        0.12 + Math.sin(simTime * 1.3 + d.floatPhase) * 0.1;
+      d.mesh.rotation.x += Math.sin(simTime * 0.9 + d.floatPhase) * 0.5 * dt;
+      d.mesh.rotation.z += Math.cos(simTime * 0.75 + d.floatPhase) * 0.5 * dt;
     } else {
       d.vel.y -= gravity * 0.75 * dt;
+      d.mesh.position.addScaledVector(d.vel, dt);
+      d.mesh.rotation.x += d.angVel.x * dt;
+      d.mesh.rotation.y += d.angVel.y * dt;
+      d.mesh.rotation.z += d.angVel.z * dt;
+      if (d.mesh.position.y <= 0.1 && d.vel.y <= 0) {
+        // Приводнился: остаётся плавать на месте падения.
+        d.floating = true;
+        d.vel.y = 0;
+        d.vel.x *= 0.22;
+        d.vel.z *= 0.22;
+        d.angVel.multiplyScalar(0.12);
+        spawnWaterSplash(world, d.mesh.position.clone(), 2);
+      }
     }
-    d.mesh.position.addScaledVector(d.vel, dt);
-    d.mesh.rotation.x += d.angVel.x * dt;
-    d.mesh.rotation.y += d.angVel.y * dt;
-    d.mesh.rotation.z += d.angVel.z * dt;
-    d.mesh.material.opacity = Math.max(0, 1 - d.life / d.maxLife);
   }
   for (let i = waterBursts.length - 1; i >= 0; i--) {
     const w = waterBursts[i];
@@ -122,5 +159,46 @@ export function updateEffects(world, dt, gravity) {
     w.vel.y -= gravity * 0.85 * dt;
     w.mesh.position.addScaledVector(w.vel, dt);
     w.mesh.material.opacity = Math.max(0, 0.9 * (1 - w.life / w.maxLife));
+  }
+}
+
+/**
+ * Крупные плавающие объекты (обломанные мачты со стеньгами и парусами).
+ * Падение с вращением → всплеск → плавание на волне с медленным дрейфом.
+ */
+export function updateFloaters(world, dt, gravity, simTime) {
+  const { floaters } = world;
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    const f = floaters[i];
+    if (!f.floating) {
+      f.vel.y -= gravity * 0.85 * dt;
+      f.obj.position.addScaledVector(f.vel, dt);
+      f.obj.rotation.x += f.angVel.x * dt;
+      f.obj.rotation.y += f.angVel.y * dt;
+      f.obj.rotation.z += f.angVel.z * dt;
+      if (!f.splashed && f.obj.position.y <= 1.1 && f.vel.y < 0) {
+        f.splashed = true;
+        spawnWaterSplash(
+          world,
+          f.obj.position.clone().add(new THREE.Vector3(0, 0.5, 0)),
+          16
+        );
+      }
+      if (f.obj.position.y <= 0.55 && f.vel.y < 0) {
+        f.floating = true;
+        f.vel.set((Math.random() - 0.5) * 0.5, 0, (Math.random() - 0.5) * 0.5);
+        f.angVel.multiplyScalar(0.18);
+      }
+    } else {
+      f.obj.position.y +=
+        (0.5 + Math.sin(simTime * 1.2 + f.phase) * 0.24 - f.obj.position.y) *
+        Math.min(1, dt * 2.2);
+      f.vel.x += (0.45 - f.vel.x) * Math.min(1, dt * 0.25);
+      f.vel.z += (0.1 - f.vel.z) * Math.min(1, dt * 0.25);
+      f.obj.position.x += f.vel.x * dt;
+      f.obj.position.z += f.vel.z * dt;
+      f.obj.rotation.z += Math.sin(simTime * 0.8 + f.phase) * 0.06 * dt;
+      f.obj.rotation.x += Math.cos(simTime * 0.65 + f.phase) * 0.05 * dt;
+    }
   }
 }
