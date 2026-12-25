@@ -10,12 +10,15 @@ import React, { useRef, useState, useEffect } from "react";
 import htm from "htm";
 import { FrigateEngine } from "../engine/engine.js";
 import { fmt, fmtPct, iso } from "../format.js";
-import { Button, Switch, ToggleGroup, ToggleGroupItem, StatCell } from "./components.js";
+import { DEFAULT_SETTINGS, SETTINGS_MIN, SETTINGS_MAX } from "../engine/settings.js";
+import { Button, Switch, ToggleGroup, ToggleGroupItem, StatCell, Slider } from "./components.js";
 
 const html = htm.bind(React.createElement);
 
 const TOTAL_MASTS = 3;
 const TOTAL_GUNS = 26;
+const SETTINGS_STEP = 0.25;
+const fmtX = (v) => `×${fmt(v, 2)}`;
 
 export function FrigateSimulation() {
   const canvasRef = useRef(null);
@@ -23,6 +26,7 @@ export function FrigateSimulation() {
 
   const [ammo, setAmmo] = useState("round");
   const [xray, setXray] = useState(false);
+  const [settings, setSettings] = useState({ ...DEFAULT_SETTINGS });
   const [isPlaying, setIsPlaying] = useState(
     () =>
       typeof window !== "undefined"
@@ -67,10 +71,14 @@ export function FrigateSimulation() {
     engineRef.current?.setPlaying(isPlaying);
   }, [isPlaying]);
 
+  useEffect(() => {
+    engineRef.current?.setSettings(settings);
+  }, [settings]);
+
   // Уважение системной настройки «уменьшить движение».
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce");
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onChange = (e) => setIsPlaying(!e.matches);
     mq.addEventListener?.("change", onChange);
     return () => mq.removeEventListener?.("change", onChange);
@@ -125,6 +133,48 @@ export function FrigateSimulation() {
           <${ToggleGroupItem} value="chain">Книппель<//>
           <${ToggleGroupItem} value="explosive">Бомба<//>
         <//>
+
+        <div class="border border-border/60 rounded-2xl px-4 py-3 flex flex-col gap-3">
+          <span class="text-sm font-medium text-foreground select-none">Прочность и мощь</span>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
+            <${Slider}
+              label="Прочность корпуса"
+              min=${SETTINGS_MIN}
+              max=${SETTINGS_MAX}
+              step=${SETTINGS_STEP}
+              value=${settings.hullStrength}
+              formatValue=${fmtX}
+              onValueChange=${(v) => setSettings((s) => ({ ...s, hullStrength: v }))}
+            />
+            <${Slider}
+              label="Прочность парусов"
+              min=${SETTINGS_MIN}
+              max=${SETTINGS_MAX}
+              step=${SETTINGS_STEP}
+              value=${settings.sailStrength}
+              formatValue=${fmtX}
+              onValueChange=${(v) => setSettings((s) => ({ ...s, sailStrength: v }))}
+            />
+            <${Slider}
+              label="Прочность мачт"
+              min=${SETTINGS_MIN}
+              max=${SETTINGS_MAX}
+              step=${SETTINGS_STEP}
+              value=${settings.mastStrength}
+              formatValue=${fmtX}
+              onValueChange=${(v) => setSettings((s) => ({ ...s, mastStrength: v }))}
+            />
+            <${Slider}
+              label="Мощность залпа"
+              min=${SETTINGS_MIN}
+              max=${SETTINGS_MAX}
+              step=${SETTINGS_STEP}
+              value=${settings.firepower}
+              formatValue=${fmtX}
+              onValueChange=${(v) => setSettings((s) => ({ ...s, firepower: v }))}
+            />
+          </div>
+        </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3.5 items-end">
           <${Switch} label="Рентген корпуса" checked=${xray} onCheckedChange=${setXray} />

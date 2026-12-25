@@ -185,7 +185,12 @@ export function buildRigging(world) {
       hitBoxes
     };
     for (const hb of hitBoxes) {
-      hb.userData = { ...hb.userData, type: "mast", mast: mastEntry };
+      // Парус остаётся парусом: тип "sail" не затирается типом мачты,
+      // иначе прямые попадания в полотно не считаются разрывом паруса.
+      hb.userData =
+        hb.userData?.type === "sail"
+          ? { ...hb.userData, mast: mastEntry }
+          : { ...hb.userData, type: "mast", mast: mastEntry };
       mastHitMeshes.push(hb);
     }
     masts.push(mastEntry);

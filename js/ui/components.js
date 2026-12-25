@@ -1,5 +1,5 @@
 /**
- * ui/components.js — минимальный набор UI-компонентов.
+ * components.js — минимальный набор UI-компонентов.
  *
  * Лёгкая замена компонентной библиотеки исходного виджета:
  * сохранены те же utility-классы и data-state атрибуты,
@@ -106,6 +106,30 @@ export function StatCell({ label, value }) {
     <div class="flex flex-col items-center gap-0.5 min-w-0 flex-1">
       <span class="text-xs text-muted-foreground font-medium leading-tight text-center w-full">${label}</span>
       <span class="text-sm font-medium text-foreground tabular-nums leading-tight text-center w-full">${value}</span>
+    </div>
+  `;
+}
+
+/** Ползунок настройки (прочность/мощность) с текущим значением. */
+export function Slider({ label, value, min, max, step, onValueChange, formatValue }) {
+  return html`
+    <div class="flex flex-col gap-1 w-full">
+      <div class="flex items-center justify-between gap-2">
+        <span class="gc-field-label text-sm font-medium text-muted-foreground select-none">${label}</span>
+        <span class="text-sm font-medium text-foreground tabular-nums leading-tight">
+          ${formatValue ? formatValue(value) : value}
+        </span>
+      </div>
+      <input
+        type="range"
+        min=${min}
+        max=${max}
+        step=${step}
+        .value=${value}
+        aria-label=${label}
+        onInput=${(e) => onValueChange?.(parseFloat(e.target.value))}
+        class="gc-slider w-full h-2 rounded-full bg-accent appearance-none cursor-pointer accent-primary"
+      />
     </div>
   `;
 }

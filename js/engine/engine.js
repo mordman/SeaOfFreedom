@@ -23,6 +23,7 @@ import { updateEffects, updateFloaters, spawnSplinters } from "./effects.js";
 import { fireCannonballAt, fireBroadsideSalvo, updateProjectiles } from "./projectiles.js";
 import { createOrbitControls } from "./cameraControls.js";
 import { KEEL_Y } from "./hullGeometry.js";
+import { DEFAULT_SETTINGS, withDefaults } from "./settings.js";
 
 const GRAVITY = 28;
 const FLOOD_CAPACITY = 30; // условная «водоизмещающая» ёмкость трюма
@@ -39,6 +40,7 @@ export class FrigateEngine {
     this.playing = options.playing ?? true;
     this.ammoType = "round";
     this.xray = false;
+    this.settings = { ...DEFAULT_SETTINGS };
 
     const { scene, camera, renderer, sea } = createEnvironment(canvas);
     const shipRoot = new THREE.Group();
@@ -63,7 +65,8 @@ export class FrigateEngine {
       sternHoles: [],
       raycaster: new THREE.Raycaster(),
       ndc: new THREE.Vector2(),
-      ammo: () => this.ammoType
+      ammo: () => this.ammoType,
+      settings: () => this.settings
     };
 
     const { registerDestructible, destructibleItems, destructibleHitMeshes } =
@@ -118,6 +121,11 @@ export class FrigateEngine {
 
   setPlaying(value) {
     this.playing = value;
+  }
+
+  /** Обновить настройки прочности/мощности (частично, мгновенно). */
+  setSettings(partial) {
+    this.settings = withDefaults({ ...this.settings, ...partial });
   }
 
   fireAt(clientX, clientY) {
@@ -343,6 +351,18 @@ export class FrigateEngine {
         inflowAft += q * 0.5;
         inflowFwd += q * 0.5;
       }
+    }
+
+    // Пробоины транца: разрушенные ряды кормовой стенки ниже ватерлинии
+    // пропускают воду прямо в кормовой отсек (дифферент на корму).
+    for (const hole of this.world.sternHoles) {
+      const depth = WL_Y - (hole.y - s.sinkDepth);
+      if (depth <= 0.05) continue;
+      const q = 1.15 * Math.sqrt(depth) * (hole.area ?? 1.35);
+      inflowTotal += q;
+      inflowPort += q * 0.5;
+      inflowStar += q * 0.5;
+      inflowAft += q;
     }
     if (inflowTotal > 1e-6) {
       const add = inflowTotal * 0.16 * dt;
